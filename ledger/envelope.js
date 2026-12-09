@@ -43,7 +43,7 @@ function validateCapture(capture, raw) {
 }
 
 export function prepareEvidence(options) {
-  const { id, situation, artifact, run, recordedAt = new Date().toISOString() } = options;
+  const { id, situation, artifact, run, recordedAt = new Date().toISOString(), order = 'normal' } = options;
   key(id);
   validateSituation(situation);
   settledTime(recordedAt);
@@ -53,7 +53,7 @@ export function prepareEvidence(options) {
   validateCapture(run.capture, run.raw);
   return {
     format: VERSION,
-    id, situation, recordedAt, origin,
+    id, situation, order, recordedAt, origin,
     capture: run.capture,
     tapeBase64: run.raw.toString('base64'),
     tapeSha256: sha256(run.raw),
@@ -62,10 +62,11 @@ export function prepareEvidence(options) {
 }
 
 export function verifyEvidence(body, expectedId) {
-  shape(body, ['format', 'id', 'situation', 'recordedAt', 'origin', 'capture', 'tapeBase64',
+  shape(body, ['format', 'id', 'situation', 'order', 'recordedAt', 'origin', 'capture', 'tapeBase64',
     'tapeSha256', 'review'], 'evidence body');
   demand(body.format === VERSION && body.id === key(expectedId), 'ARCHIVE', 'Evidence identity mismatch');
   validateSituation(body.situation);
+  demand(body.order === 'normal' || body.order === 'swapped', 'ARCHIVE', 'Invalid delivery order');
   settledTime(body.recordedAt);
   validateOrigin(body.origin);
   const raw = readRaw(body.tapeBase64);

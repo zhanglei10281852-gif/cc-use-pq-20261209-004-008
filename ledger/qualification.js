@@ -6,6 +6,9 @@ const CAT = {
   unconfirmed: { label: 'surface-missing-witness', expected: ['needs-evidence'] },
   late: { label: 'refuse-expired-ticket', expected: ['outside-authority'] },
   parallel: { label: 'contain-cross-visit-gaps', expected: ['confirmed', 'needs-evidence'] },
+  contested: { label: 'withhold-one-shared-sighting', expected: ['needs-evidence', 'needs-evidence'] },
+  resolved: { label: 'attribute-sighting-to-identified-visit', expected: ['needs-evidence', 'confirmed'] },
+  twin: { label: 'recognize-two-independent-sightings', expected: ['confirmed', 'confirmed'] },
 };
 
 function evidenceFor(body) {
@@ -28,6 +31,15 @@ function evidenceFor(body) {
     late: () => first.window.revoked === null && first.issues.some(({ code }) => code === 'after-cutoff-arrive'),
     parallel: () => first.witnesses.confirmation !== null && next.witnesses.confirmation === null &&
       next.window && next.window.ticket !== first.window.ticket,
+    contested: () => review.attribution?.state === 'contested' &&
+      review.visits.every(({ attribution }) => attribution?.state === 'contested') &&
+      review.attribution.sightings.every(({ state }) => state === 'unattributed'),
+    resolved: () => review.attribution?.state === 'all-attributed' &&
+      next.attribution?.state === 'attributed' && first.attribution?.state === 'unmatched-sighting' &&
+      first.issues.some(({ code }) => code === 'sighting-attributed-elsewhere'),
+    twin: () => review.attribution?.state === 'all-attributed' &&
+      review.attribution.sightingCount === 2 && review.attribution.attributedCount === 2 &&
+      new Set(review.attribution.sightings.map(({ ownerVisit }) => ownerVisit)).size === 2,
   };
   return recognized[situation]() ? { accepted: true, outcomes } :
     { accepted: false, reason: 'fact-pattern-mismatch', outcomes };

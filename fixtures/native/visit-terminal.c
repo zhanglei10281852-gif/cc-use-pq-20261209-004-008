@@ -9,7 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { OPEN = 1, GRANT, REVOKE, ARRIVE, VERIFY, DEPART, CLOSE, END };
+enum { OPEN = 1, GRANT, REVOKE, ARRIVE, VERIFY, DEPART, CLOSE, END, SIGHT, BIND };
 enum { OFFICE = 1, TERMINAL, WITNESS };
 
 struct action {
@@ -112,36 +112,108 @@ static int stop_worker(struct control control) {
     return result == control.pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+/*
+ * A shared duty terminal logs one anonymous sighting when two adjacent
+ * companion trials overlap in time. The rendezvous code is carried in the
+ * frame detail field until a terminal later binds that code to one visit.
+ */
+static int run_shared(struct control terminal, struct control witness, uint32_t *sequence,
+                      int resolved, int twin, int swapped) {
+    const uint32_t code_a = 7001;
+    const uint32_t code_b = 7002;
+    const uint32_t arrive_a = 430;
+    const uint32_t arrive_b = 520;
+    const uint32_t sight_tick = 560;
+    const uint32_t bind_tick = 640;
+    const uint32_t depart_a = 700;
+    const uint32_t depart_b = 825;
+    int ok = office(sequence, OPEN, 41, 0, 100, 2400)
+          && office(sequence, GRANT, 41, 91, 200, 2000)
+          && office(sequence, OPEN, 42, 0, 210, 2600)
+          && office(sequence, GRANT, 42, 92, 260, 2200);
+    if (!ok) return 0;
+
+    if (!swapped) {
+        ok = send_worker(terminal, ARRIVE, 41, 91, arrive_a, 0)
+          && send_worker(terminal, ARRIVE, 42, 92, arrive_b, 0);
+        if (ok) ok = send_worker(witness, SIGHT, 0, 0, sight_tick, code_a);
+        if (ok && twin) ok = send_worker(witness, SIGHT, 0, 0, sight_tick, code_b);
+        if (ok && resolved)
+            ok = send_worker(terminal, BIND, 42, 92, bind_tick, code_a);
+        if (ok && twin)
+            ok = send_worker(terminal, BIND, 41, 91, bind_tick, code_a)
+              && send_worker(terminal, BIND, 42, 92, bind_tick + 10, code_b);
+        if (ok) ok = send_worker(terminal, DEPART, 41, 91, depart_a, 0)
+                  && send_worker(terminal, DEPART, 42, 92, depart_b, 0);
+    } else {
+        /* The second companion's report reaches the shared terminal first. */
+        ok = send_worker(terminal, ARRIVE, 42, 92, arrive_b, 0)
+          && send_worker(terminal, ARRIVE, 41, 91, arrive_a, 0);
+        if (ok && resolved)
+            ok = send_worker(terminal, DEPART, 41, 91, depart_a, 0)
+              && send_worker(terminal, BIND, 42, 92, bind_tick, code_a);
+        if (ok) ok = send_worker(witness, SIGHT, 0, 0, sight_tick, code_a);
+        if (ok && twin) ok = send_worker(witness, SIGHT, 0, 0, sight_tick, code_b);
+        if (ok && twin)
+            ok = send_worker(terminal, BIND, 41, 91, bind_tick, code_a)
+              && send_worker(terminal, BIND, 42, 92, bind_tick + 10, code_b);
+        if (ok && !resolved)
+            ok = send_worker(terminal, DEPART, 42, 92, depart_b, 0)
+              && send_worker(terminal, DEPART, 41, 91, depart_a, 0);
+        if (ok && resolved)
+            ok = send_worker(terminal, DEPART, 42, 92, depart_b, 0);
+    }
+    if (!ok) return 0;
+    return office(sequence, CLOSE, 41, 0, 2000, 0)
+        && office(sequence, CLOSE, 42, 0, 2200, 0);
+}
+
 int main(int argc, char **argv) {
-    if (argc != 2) return 64;
+    if (argc != 2 && argc != 3) return 64;
     const char *scenario = argv[1];
     int revoked = strcmp(scenario, "revoked") == 0;
     int missing = strcmp(scenario, "unconfirmed") == 0;
     int late = strcmp(scenario, "late") == 0;
     int parallel = strcmp(scenario, "parallel") == 0;
-    if (!revoked && !missing && !late && !parallel && strcmp(scenario, "routine") != 0) return 64;
+    int contested = strcmp(scenario, "contested") == 0;
+    int resolved = strcmp(scenario, "resolved") == 0;
+    int twin = strcmp(scenario, "twin") == 0;
+    int shared = contested || resolved || twin;
+    if (!revoked && !missing && !late && !parallel && !shared && strcmp(scenario, "routine") != 0)
+        return 64;
+    int swapped = 0;
+    if (argc == 3) {
+        if (!shared) return 64;
+        if (strcmp(argv[2], "normal") == 0) swapped = 0;
+        else if (strcmp(argv[2], "swapped") == 0) swapped = 1;
+        else return 64;
+    }
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 74;
     struct control terminal = worker(TERMINAL, -1);
     struct control witness = worker(WITNESS, terminal.out);
     uint32_t seq = 0;
     uint32_t arrival = late ? 1700 : 400;
-    uint32_t visits = parallel ? 2 : 1;
+    uint32_t visits = (parallel || shared) ? 2 : 1;
     int ok = terminal.pid > 0 && witness.pid > 0;
-    if (ok) ok = office(&seq, OPEN, 41, 0, 100, 2000)
-              && office(&seq, GRANT, 41, 91, 200, 1100);
-    if (ok && parallel) ok = office(&seq, OPEN, 42, 0, 210, 2200)
-                          && office(&seq, GRANT, 42, 92, 260, 1800);
-    if (ok && revoked) ok = office(&seq, REVOKE, 41, 91, 300, 0);
-    if (ok) ok = send_worker(terminal, ARRIVE, 41, 91, arrival, 0);
-    if (ok && !missing) ok = send_worker(witness, VERIFY, 41, 91, arrival + 40, 0);
-    if (ok && parallel) ok = send_worker(terminal, ARRIVE, 42, 92, 520, 0)
-                          && send_worker(terminal, DEPART, 42, 92, 825, 0);
-    if (ok) ok = send_worker(terminal, DEPART, 41, 91, arrival + 200, 0)
-              && office(&seq, CLOSE, 41, 0, 2000, 0);
-    if (ok && parallel) ok = office(&seq, CLOSE, 42, 0, 2200, 0);
+    if (ok && shared) {
+        ok = run_shared(terminal, witness, &seq, resolved, twin, swapped);
+    } else {
+        if (ok) ok = office(&seq, OPEN, 41, 0, 100, 2000)
+                  && office(&seq, GRANT, 41, 91, 200, 1100);
+        if (ok && parallel) ok = office(&seq, OPEN, 42, 0, 210, 2200)
+                              && office(&seq, GRANT, 42, 92, 260, 1800);
+        if (ok && revoked) ok = office(&seq, REVOKE, 41, 91, 300, 0);
+        if (ok) ok = send_worker(terminal, ARRIVE, 41, 91, arrival, 0);
+        if (ok && !missing) ok = send_worker(witness, VERIFY, 41, 91, arrival + 40, 0);
+        if (ok && parallel) ok = send_worker(terminal, ARRIVE, 42, 92, 520, 0)
+                              && send_worker(terminal, DEPART, 42, 92, 825, 0);
+        if (ok) ok = send_worker(terminal, DEPART, 41, 91, arrival + 200, 0)
+                  && office(&seq, CLOSE, 41, 0, 2000, 0);
+        if (ok && parallel) ok = office(&seq, CLOSE, 42, 0, 2200, 0);
+    }
     int terminal_ok = stop_worker(terminal);
     int witness_ok = stop_worker(witness);
-    if (ok && terminal_ok && witness_ok) ok = office(&seq, END, 0, 0, 2300, visits);
+    if (ok && terminal_ok && witness_ok) ok = office(&seq, END, 0, 0, 2600, visits);
     else ok = 0;
     if (!ok) fprintf(stderr, "terminal record delivery failed\n");
     return ok ? 0 : 74;

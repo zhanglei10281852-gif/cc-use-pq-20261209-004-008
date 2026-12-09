@@ -71,6 +71,27 @@ export function explainFrame(body, tape, frame) {
   }
   const replay = tape.duplicates.find((entry) => entry.frame === frame);
   const record = direct ?? initialRecord(tape, replay.originalFrame);
+  if (record.kind === 'sight' || record.kind === 'bind') {
+    const ledger = body.review.attribution;
+    const sighting = ledger?.sightings.find((entry) => entry.frame === frame ||
+      (record.kind === 'bind' && entry.binding?.frame === frame));
+    return {
+      frame,
+      found: true,
+      type: replay ? 'duplicate-delivery' : 'record',
+      ...(replay ? { replay } : {}),
+      executed: actualRecord(record, raw),
+      attribution: {
+        role: record.kind,
+        code: record.detail,
+        state: record.kind === 'sight' ? (sighting?.state ?? 'unattributed') : undefined,
+        ownerVisit: sighting?.ownerVisit ?? null,
+        candidates: sighting?.candidates ?? [],
+        binding: record.kind === 'bind' ? { frame, tick: record.tick, visit: record.visit, ticket: record.ticket }
+          : (sighting?.binding ?? null),
+      },
+    };
+  }
   const finding = body.review.visits.find(({ visit }) => visit === record.visit);
   const related = finding.timeline.filter((event) => event.frame !== record.frame &&
     (event.ticket === record.ticket || event.actor === 'office')).map(premise);

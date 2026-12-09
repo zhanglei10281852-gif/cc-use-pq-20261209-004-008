@@ -4,11 +4,21 @@ import { demand, int, VisitFault, wrap } from '../lib/contract.js';
 import { BYTE_LIMIT, TapeReader } from '../wire/reader.js';
 import { sameArtifact } from './artifact.js';
 
-const situations = new Set(['routine', 'revoked', 'unconfirmed', 'late', 'parallel']);
+const situations = new Set(['routine', 'revoked', 'unconfirmed', 'late', 'parallel',
+  'contested', 'resolved', 'twin']);
+const sharedSituations = new Set(['contested', 'resolved', 'twin']);
+const orders = new Set(['normal', 'swapped']);
 
 export function validateSituation(situation) {
   demand(situations.has(situation), 'INPUT', 'Unknown synthetic situation');
   return situation;
+}
+
+export function validateOrder(situation, order = 'normal') {
+  demand(orders.has(order), 'INPUT', 'Unknown delivery order');
+  demand(order === 'normal' || sharedSituations.has(situation),
+    'INPUT', 'Delivery order can only vary for shared terminal situations');
+  return order;
 }
 
 function processGroup(child) {
@@ -72,13 +82,15 @@ function collectChild(child, timeoutMs) {
   });
 }
 
-export async function runTerminal(workspace, situation, { timeoutMs = 2500 } = {}) {
+export async function runTerminal(workspace, situation, { timeoutMs = 2500, order = 'normal' } = {}) {
   validateSituation(situation);
+  validateOrder(situation, order);
   int(timeoutMs, 100, 10_000, 'capture deadline');
   const { artifact, directory } = workspace;
   await sameArtifact(artifact);
   const started = performance.now();
-  const child = spawn(artifact.path, [situation], {
+  const args = order === 'normal' ? [situation] : [situation, order];
+  const child = spawn(artifact.path, args, {
     cwd: directory,
     env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
     detached: true,

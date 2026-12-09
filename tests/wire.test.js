@@ -112,8 +112,7 @@ test('corrupt streams do not resume acceptance, and verified streams are bounded
   assert.throws(() => budgeted.push(replay), { code: 'BUDGET' });
 });
 
-test('delivery profile distinguishes equal clocks, receipt inversions and visit cohorts', () => {
-  const records = [
+test('delivery profile distinguishes equal clocks, receipt inversions and visit cohorts', () => {  const records = [
     { frame: 1, actor: 'office', sequence: 1, tick: 10, visit: 1 },
     { frame: 2, actor: 'office', sequence: 2, tick: 30, visit: 2 },
     { frame: 3, actor: 'terminal', sequence: 1, tick: 10, visit: 1 },
@@ -131,4 +130,27 @@ test('delivery profile distinguishes equal clocks, receipt inversions and visit 
   assert.equal(report.visits[1].earlierOccurrenceAfterLaterPairs, 1);
   assert.equal(profileDelivery({ records }, { visit: 123 }).overall.records, 0);
   assert.throws(() => profileDelivery({ records }, { sampleLimit: 31 }), { code: 'INPUT' });
+});
+
+test('shared terminal sight and bind frames enforce anonymous identity and a rendezvous code', () => {
+  const sight = packet(9, 3, 1, 0, 0, 560, 7001);
+  assert.deepEqual(decodeRecord(sight, 21), {
+    frame: 21, kind: 'sight', actor: 'witness', sequence: 1, visit: 0,
+    ticket: 0, tick: 560, detail: 7001,
+  });
+  const bind = packet(10, 2, 3, 42, 92, 640, 7001);
+  assert.equal(decodeRecord(bind, 22).kind, 'bind');
+  // Anonymous sighting cannot name a visit or ticket.
+  assert.throws(() => decodeRecord(packet(9, 3, 1, 41, 91, 560, 7001), 23),
+    { code: 'WIRE', message: /identity/ });
+  assert.throws(() => decodeRecord(packet(9, 3, 1, 0, 0, 560, 0), 24),
+    { code: 'WIRE', message: /rendezvous code/ });
+  // A bind must carry the visit ticket.
+  assert.throws(() => decodeRecord(packet(10, 2, 3, 42, 0, 640, 7001), 25),
+    { code: 'WIRE', message: /identity/ });
+  // Only the witness may emit a sight and only the terminal a bind.
+  assert.throws(() => decodeRecord(packet(9, 2, 1, 0, 0, 560, 7001), 26),
+    { code: 'WIRE', message: /source/ });
+  assert.throws(() => decodeRecord(packet(10, 3, 1, 42, 92, 640, 7001), 27),
+    { code: 'WIRE', message: /source/ });
 });

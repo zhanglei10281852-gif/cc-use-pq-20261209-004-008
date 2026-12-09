@@ -16,6 +16,10 @@ const rules = new Map([
   [6, { name: 'depart', actor: 'terminal', ticket: true }],
   [7, { name: 'close', actor: Office, ticket: false }],
   [8, { name: End, actor: Office, ticket: false, detail: 'count' }],
+  // A shared duty terminal witness cannot name a visit yet: rendezvous code in detail.
+  [9, { name: 'sight', actor: 'witness', ticket: false, visitless: true, detail: 'code' }],
+  // The terminal later supplies the on-site record binding the code to one visit.
+  [10, { name: 'bind', actor: 'terminal', ticket: true, detail: 'code' }],
 ]);
 
 const crcTable = new Uint32Array(256);
@@ -46,12 +50,14 @@ export function decodeRecord(bytes, number) {
   const tick = bytes.readUInt32LE(20);
   const detail = bytes.readUInt32LE(24);
   demand(sequence > 0 && sequence <= MAX_FRAMES && tick <= MAX_TICK, 'WIRE', 'Invalid source sequence or time' + label);
-  demand((kind.name === End) === (visit === 0) && kind.ticket === (ticket > 0),
+  demand((kind.name === End || kind.visitless === true) === (visit === 0) && kind.ticket === (ticket > 0),
     'WIRE', 'Invalid visit or ticket identity' + label);
   if (kind.detail === 'later') {
     demand(detail > tick && detail <= MAX_TICK, 'WIRE', 'Invalid expiration' + label);
   } else if (kind.detail === 'count') {
     demand(detail > 0 && detail <= MAX_FRAMES, 'WIRE', 'Invalid visit count' + label);
+  } else if (kind.detail === 'code') {
+    demand(detail > 0 && detail <= MAX_TICK, 'WIRE', 'Invalid rendezvous code' + label);
   } else {
     demand(detail === 0, 'WIRE', 'Unexpected detail for record type' + label);
   }

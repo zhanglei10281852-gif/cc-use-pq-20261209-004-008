@@ -62,6 +62,10 @@ test('business investigation outcomes and command errors have distinct exit path
       { args: ['collect', '--cabinet', path, '--id', 'x', '--situation', 'never'], status: 64, code: 'INPUT' },
       { args: ['review', '--cabinet', path, '--id', '../x'], status: 64, code: 'INPUT' },
       { args: ['review', '--cabinet', path, '--id', 'x', '--id', 'y'], status: 64, code: 'INPUT' },
+      { args: ['collect', '--cabinet', path, '--id', 'x', '--situation', 'routine', '--order', 'swapped'],
+        status: 64, code: 'INPUT' },
+      { args: ['collect', '--cabinet', path, '--id', 'x', '--situation', 'contested', '--order', 'sideways'],
+        status: 64, code: 'INPUT' },
     ];
     for (const { args, status, code } of cases) {
       await assert.rejects(visit(...args), (error) => {
@@ -74,5 +78,36 @@ test('business investigation outcomes and command errors have distinct exit path
     assert.deepEqual(await readdir(path), []);
   } finally {
     await rm(path, { recursive: true, force: true });
+  }
+});
+
+test('shared terminal workflow traces unattributed to attributed and survives swapped arrival order', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'visit-witness-cli-shared-'));
+  try {
+    const contested = await visit('collect', '--cabinet', dir, '--id', 'contested', '--situation', 'contested');
+    assert.equal(contested.order, 'normal');
+    assert.equal(contested.review.attribution.state, 'contested');
+    assert.deepEqual(contested.review.visits.map(({ result }) => result), ['needs-evidence', 'needs-evidence']);
+    const swapped = await visit('collect', '--cabinet', dir, '--id', 'contested-swap',
+      '--situation', 'contested', '--order', 'swapped');
+    assert.equal(swapped.order, 'swapped');
+    const contrast = await visit('compare', '--cabinet', dir, '--a', 'contested', '--b', 'contested-swap');
+    assert.equal(contrast.comparison, 'same-findings');
+    const resolved = await visit('collect', '--cabinet', dir, '--id', 'resolved', '--situation', 'resolved');
+    assert.deepEqual(resolved.review.visits.map(({ result }) => result), ['needs-evidence', 'confirmed']);
+    const trail = await visit('attribution', '--cabinet', dir, '--id', 'resolved');
+    assert.equal(trail.ledgerState, 'all-attributed');
+    assert.equal(trail.sightings[0].ownerVisit, 42);
+    const twin = await visit('collect', '--cabinet', dir, '--id', 'twin', '--situation', 'twin');
+    assert.deepEqual(twin.review.visits.map(({ result }) => result), ['confirmed', 'confirmed']);
+    assert.equal(twin.review.attribution.sightingCount, 2);
+    const sightFrame = resolved.review.attribution.sightings[0].frame;
+    const explained = await visit('frame', '--cabinet', dir, '--id', 'resolved', '--number', String(sightFrame));
+    assert.equal(explained.executed.kind, 'sight');
+    assert.equal(explained.attribution.ownerVisit, 42);
+    const missingVisit = await visit('attribution', '--cabinet', dir, '--id', 'contested', '--visit', '99');
+    assert.equal(missingVisit.selectedVisitFound, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

@@ -7,15 +7,16 @@ import { contrastEvidence } from '../ledger/contrast.js';
 import { prepareEvidence } from '../ledger/envelope.js';
 import { demand, key } from '../lib/contract.js';
 import { confirmArtifact, withTerminal } from '../native/artifact.js';
-import { runTerminal, validateSituation } from '../native/collection.js';
+import { runTerminal, validateSituation, validateOrder } from '../native/collection.js';
 import { deliveryBreakdown, explainFrame } from '../review/proofs.js';
 import { compareDelivery } from '../review/lineage.js';
 import { profileDelivery } from '../wire/delivery.js';
 import { extractFrames } from '../wire/extract.js';
 import { inspectTape } from '../review/inspect.js';
+import { attributionReport } from '../review/attribution-report.js';
 
 const commands = {
-  collect: { required: ['cabinet', 'id', 'situation'], optional: [] },
+  collect: { required: ['cabinet', 'id', 'situation'], optional: ['order'] },
   review: { required: ['cabinet', 'id'], optional: [] },
   tape: { required: ['cabinet', 'id'], optional: ['visit', 'limit'] },
   list: { required: ['cabinet'], optional: ['after', 'limit'] },
@@ -27,6 +28,7 @@ const commands = {
   qualify: { required: ['cabinet', 'anchor'], optional: ['cap'] },
   extract: { required: ['cabinet', 'id', 'first'], optional: ['last'] },
   timing: { required: ['cabinet', 'id'], optional: ['visit', 'examples'] },
+  attribution: { required: ['cabinet', 'id'], optional: ['visit'] },
 };
 
 function option(value, label) {
@@ -46,9 +48,10 @@ function argumentsFor(args) {
   return { name, values };
 }
 
-async function collect(cabinet, { id, situation }) {
+async function collect(cabinet, { id, situation, order = 'normal' }) {
   key(id);
   validateSituation(situation);
+  validateOrder(situation, order);
   try {
     await cabinet.get(id);
     demand(false, 'CONFLICT', 'Evidence ID is already occupied: ' + id);
@@ -56,10 +59,10 @@ async function collect(cabinet, { id, situation }) {
     if (error.code !== 'NOT_FOUND') throw error;
   }
   return withTerminal(async (workspace) => {
-    const run = await runTerminal(workspace, situation);
-    const body = prepareEvidence({ id, situation, artifact: workspace.artifact, run });
+    const run = await runTerminal(workspace, situation, { order });
+    const body = prepareEvidence({ id, situation, order, artifact: workspace.artifact, run });
     await cabinet.put(body);
-    return { id, origin: body.origin, capture: body.capture, review: body.review };
+    return { id, origin: body.origin, capture: body.capture, order: body.order, review: body.review };
   });
 }
 
@@ -70,8 +73,8 @@ async function reproduce(body, tape) {
       return { id: body.id, result: 'different-executable',
         recordedBuild: body.origin.buildId, currentBuild: artifact.buildId };
     }
-    const run = await runTerminal(workspace, body.situation);
-    const current = prepareEvidence({ id: 'reproduction', situation: body.situation, artifact, run });
+    const run = await runTerminal(workspace, body.situation, { order: body.order });
+    const current = prepareEvidence({ id: 'reproduction', situation: body.situation, order: body.order, artifact, run });
     const comparison = contrastEvidence(body.id === current.id ? { ...body, id: 'original' } : body, current);
     return { id: body.id, result: comparison.comparison, rawMatch: comparison.rawMatch,
       reports: comparison.reports, delivery: compareDelivery(tape, run.tape), originalTapeSha256: body.tapeSha256, replayTapeSha256: current.tapeSha256 };
@@ -103,6 +106,7 @@ export async function dispatch(args) {
   if (name === 'extract') return extractFrames(body, tape, {
     first: option(values.first, 'first'), last: option(values.last, 'last'),
   });
+  if (name === 'attribution') return attributionReport(body, tape, option(values.visit, 'visit'));
   if (name === 'reproduce') return reproduce(body, tape);
   return body;
 }
@@ -116,17 +120,18 @@ function exitCode(error) {
 
 const help = [
   'visit-witness',
-  'collect   --cabinet DIR --id ID --situation routine|revoked|unconfirmed|late|parallel',
-  'review    --cabinet DIR --id ID',
-  'tape      --cabinet DIR --id ID [--visit N] [--limit N]',
-  'list      --cabinet DIR [--after ID] [--limit N]',
-  'compare   --cabinet DIR --a ID --b ID',
-  'reproduce --cabinet DIR --id ID',
-  'frame     --cabinet DIR --id ID --number N',
-  'sources   --cabinet DIR --id ID [--visit N]',
-  'qualify   --cabinet DIR --anchor ID [--cap N]',
-  'extract   --cabinet DIR --id ID --first N [--last N]',
-  'timing    --cabinet DIR --id ID [--visit N] [--examples N]',
+  'collect     --cabinet DIR --id ID --situation routine|revoked|unconfirmed|late|parallel|contested|resolved|twin [--order normal|swapped]',
+  'review      --cabinet DIR --id ID',
+  'tape        --cabinet DIR --id ID [--visit N] [--limit N]',
+  'list        --cabinet DIR [--after ID] [--limit N]',
+  'compare     --cabinet DIR --a ID --b ID',
+  'reproduce   --cabinet DIR --id ID',
+  'frame       --cabinet DIR --id ID --number N',
+  'sources     --cabinet DIR --id ID [--visit N]',
+  'qualify     --cabinet DIR --anchor ID [--cap N]',
+  'extract     --cabinet DIR --id ID --first N [--last N]',
+  'timing      --cabinet DIR --id ID [--visit N] [--examples N]',
+  'attribution --cabinet DIR --id ID [--visit N]',
   'artifact',
 ].join('\n');
 

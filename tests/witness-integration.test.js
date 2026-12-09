@@ -7,6 +7,7 @@ import { confirmArtifact, fingerprint, withTerminal } from '../native/artifact.j
 import { runTerminal } from '../native/collection.js';
 import { auditTape } from '../review/findings.js';
 import { deliveryBreakdown, explainFrame } from '../review/proofs.js';
+import { attributionReport } from '../review/attribution-report.js';
 import { Cabinet } from '../ledger/cabinet.js';
 import { contrastEvidence } from '../ledger/contrast.js';
 import { decodeEvidence, encodeEvidence, prepareEvidence } from '../ledger/envelope.js';
@@ -15,7 +16,9 @@ import { sha256 } from '../lib/contract.js';
 import { extractFrames } from '../wire/extract.js';
 
 const fixtures = new Map();
+const swappedFixtures = new Map();
 const conditions = ['routine', 'revoked', 'unconfirmed', 'late', 'parallel'];
+const sharedConditions = ['contested', 'resolved', 'twin'];
 const stamp = '2026-12-09T00:00:00.000Z';
 let term;
 let release;
@@ -30,6 +33,10 @@ before(async () => {
     await Promise.all(conditions.map(async (condition) => {
       const run = await runTerminal(term, condition);
       fixtures.set(condition, run);
+    }));
+    await Promise.all(sharedConditions.map(async (condition) => {
+      fixtures.set(condition, await runTerminal(term, condition));
+      swappedFixtures.set(condition, await runTerminal(term, condition, { order: 'swapped' }));
     }));
     ready.resolve();
     await closed.promise;
@@ -190,11 +197,14 @@ test('qualification separates exact replays from evidence, wrong verdicts and in
     for (const situation of conditions) await cabinet.put(provisional(situation));
     await cabinet.put(provisional('routine', 'zz-repeat'));
     const results = await qualify(cabinet, 'routine');
-    assert.equal(results.result, 'qualified-for-fixture');
+    // The three shared-terminal control slots have no evidence in this cabinet yet.
+    assert.equal(results.result, 'incomplete');
     assert.equal(results.collection.scanned, 6);
     assert.deepEqual(results.controls[0].identicalTapes, [{ id: 'zz-repeat', sameAs: 'routine' }]);
     assert.deepEqual(results.controls.find(({ situation }) => situation === 'parallel').supporting[0].outcomes,
       ['confirmed', 'needs-evidence']);
+    assert.deepEqual(results.controls.filter(({ situation }) => sharedConditions.includes(situation))
+      .map((slot) => slot.supporting.length), [0, 0, 0]);
     const limited = await qualify(cabinet, 'routine', { maxRecords: 2 });
     assert.equal(limited.result, 'undetermined');
     assert.equal(limited.collection.complete, false);
@@ -220,4 +230,91 @@ test('different build observations can be read but cannot be reported as equival
   assert.equal(delta.reports[0].current.observed.arrival, delta.reports[0].previous.observed.arrival);
   two.origin.buildId = 'a0'.repeat(20);
   assert.deepEqual(contrastEvidence(one, two).mismatches, ['executable']);
+});
+
+test('shared terminal: one sighting cannot complete two visits before a distinguishing record exists', () => {
+  const contested = auditTape(fixtures.get('contested').tape);
+  assert.equal(contested.attribution.state, 'contested');
+  assert.equal(contested.attribution.sightingCount, 1);
+  assert.equal(contested.attribution.attributedCount, 0);
+  assert.deepEqual(contested.counts, { confirmed: 0, outsideAuthority: 0, needsEvidence: 2 });
+  for (const visit of contested.visits) {
+    assert.equal(visit.result, 'needs-evidence');
+    assert.equal(visit.attribution.contested, true);
+    assert.ok(visit.issues.some(({ code }) => code === 'unattributed-shared-sighting'));
+    assert.ok(visit.witnesses.arrival && visit.witnesses.departure && visit.window);
+  }
+  const sighting = contested.attribution.sightings[0];
+  assert.deepEqual(sighting.candidates.map(({ visit }) => visit), [41, 42]);
+});
+
+test('shared terminal: a later on-site binding confirms only the matching visit and keeps the other reviewable', () => {
+  const resolved = auditTape(fixtures.get('resolved').tape);
+  assert.equal(resolved.attribution.state, 'all-attributed');
+  const [first, second] = resolved.visits;
+  assert.equal(second.result, 'confirmed');
+  assert.equal(second.attribution.state, 'attributed');
+  assert.equal(second.attribution.ownedSighting.tick, 560);
+  assert.deepEqual(second.issues, []);
+  assert.equal(first.result, 'needs-evidence');
+  assert.ok(first.issues.some(({ code }) => code === 'sighting-attributed-elsewhere'));
+  // The pending visit retains its own authority and observations for a separate re-check.
+  assert.equal(first.window.ticket, 91);
+  assert.equal(first.witnesses.arrival.tick, 430);
+  assert.equal(first.attribution.ownedSighting, null);
+
+  const body = prepareEvidence({ id: 'resolved-case', situation: 'resolved', artifact: term.artifact,
+    run: fixtures.get('resolved'), recordedAt: stamp });
+  const { tape } = decodeEvidence(encodeEvidence(body), 'resolved-case');
+  const report = attributionReport(body, tape);
+  assert.equal(report.ledgerState, 'all-attributed');
+  assert.equal(report.sightings[0].ownerVisit, 42);
+  const pending = report.visits.find((entry) => entry.visit === 41);
+  assert.ok(pending.pendingReasons.some(({ code }) => code === 'sighting-attributed-elsewhere'));
+  const single = attributionReport(body, tape, 42);
+  assert.equal(single.visits[0].result, 'confirmed');
+  assert.equal(single.selectedVisitFound, true);
+});
+
+test('shared terminal: two same-tick independent sightings are separate confirmations, not a duplicate', () => {
+  const twin = auditTape(fixtures.get('twin').tape);
+  assert.equal(twin.attribution.sightingCount, 2);
+  assert.equal(twin.attribution.attributedCount, 2);
+  assert.deepEqual(twin.visits.map(({ result }) => result), ['confirmed', 'confirmed']);
+  const codes = twin.attribution.sightings.map(({ code }) => code);
+  assert.equal(new Set(codes).size, 2);
+  assert.deepEqual(twin.attribution.issues, []);
+});
+
+test('shared terminal: swapping report arrival order preserves every business verdict', async () => {
+  for (const condition of sharedConditions) {
+    const normal = auditTape(fixtures.get(condition).tape);
+    const swapped = auditTape(swappedFixtures.get(condition).tape);
+    assert.deepEqual(swapped.visits.map(({ result }) => result), normal.visits.map(({ result }) => result));
+    assert.equal(swapped.attribution.state, normal.attribution.state);
+    assert.deepEqual(swapped.attribution.sightings.map((entry) => [entry.code, entry.ownerVisit]),
+      normal.attribution.sightings.map((entry) => [entry.code, entry.ownerVisit]));
+    const firstArrivalFrame = swapped.visits
+      .flatMap((visit) => visit.timeline)
+      .find((event) => event.kind === 'arrive').frame;
+    assert.ok(firstArrivalFrame > 0);
+  }
+  await assert.rejects(runTerminal(term, 'routine', { order: 'swapped' }), { code: 'INPUT' });
+  await assert.rejects(runTerminal(term, 'resolved', { order: 'sideways' }), { code: 'INPUT' });
+});
+
+test('shared terminal situations join the fixture qualification ledger with their own fact patterns', async () => {
+  await isolated(async (cabinet) => {
+    for (const situation of [...conditions, ...sharedConditions]) {
+      await cabinet.put(prepareEvidence({ id: situation, situation, artifact: term.artifact,
+        run: fixtures.get(situation), recordedAt: stamp }));
+    }
+    const result = await qualify(cabinet, 'routine');
+    assert.equal(result.result, 'qualified-for-fixture');
+    for (const situation of sharedConditions) {
+      const slot = result.controls.find((entry) => entry.situation === situation);
+      assert.equal(slot.supporting.length, 1);
+      assert.equal(slot.contradicted.length, 0);
+    }
+  });
 });
